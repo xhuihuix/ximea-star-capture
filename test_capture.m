@@ -44,6 +44,16 @@ assert(isequal(imread(fullfile(res.folder,index.file_name{1})),pattern));
 assert(numel(dir(fullfile(res.folder,'frames','*.tif')))==30);
 assert(dir(fullfile(res.folder,'nav500_raw.bin')).bytes==info.imu.sample_count*124);
 assert(contains(fileread(fullfile(res.folder,'summary.txt')),'30 / 30'));
+% 删除图像段中间的一条惯导记录，首尾时间仍覆盖，但不能跨缺口积分。
+data.table=readtable(fullfile(res.folder,'nav500.csv'));
+firstTime=index.frame_time_s(1);
+data.table(find(data.table.time_s>firstTime+0.5,1),:)=[];
+data.stats=info.imu; data.stats.lost=1; data.raw=uint8(0);
+gapFolder=fullfile(folder,'gap'); mkdir(gapFolder);
+gapMeta=[1 1 firstTime 2; 2 2 firstTime+1 2];
+gapSession=save_capture(gapFolder,res.session,{raw;raw},gapMeta,data);
+assert(gapSession.imu.spans_frames && ~gapSession.imu.covers_frames && gapSession.imu.frame_lost==1);
+assert(isnan(gapSession.imu.integrated_norm_deg) && abs(gapSession.imu.max_frame_gap_s-.01)<1e-6);
 c.rate_deg_s=0; c.allow_motion=false; c.num_frames=1;
 events={}; frames=0;
 res=capture_session(c,dev,logFn,@() false);
@@ -69,6 +79,22 @@ for j=1:4
     counts(j)=item.frame_count;
 end
 assert(isequal(sort(counts),[0 1 1 1]));
+% 高速制动在第八次查询才确认。全停指令必须先于查询。
+sent=0; polls=0;
+am5_confirm_stop(@sendStop,@readStatus);
+assert(sent==3 && polls==8);
+fault='double'; events={}; frames=0; c.num_frames=10;
+try
+    capture_session(c,dev,logFn,@cancel);
+    error('未检测到双重异常');
+catch err
+    assert(strcmp(err.identifier,'capture:StopFailed') && contains(err.message,'NAV500'),'%s',getReport(err));
+end
+partials=dir(fullfile(folder,'*','*.incomplete'));
+item=jsondecode(fileread(fullfile(partials(end).folder,partials(end).name,'session.json')));
+assert(strcmp(item.acquisition_error_id,'capture:NavTimeout') && ~item.mount.stop_confirmed);
+assert(contains(item.error,item.mount.stop_error) && contains(item.error,item.acquisition_error));
+assert(item.frame_count>0 && item.frame_count<c.num_frames);
 fault='';
 events={}; frames=0; c.mode='preview';
 res=capture_session(c,dev,logFn,@() false);
@@ -102,8 +128,19 @@ disp(folder);
         events{end+1}=s;
     end
     function m=fakeMount(~)
-        m=struct('start',@() note('start'),'stop',@() note('stop'),...
+        m=struct('start',@() note('start'),'stop',@mockStop,...
             'close',@() note('releaseMount'),'initial_status','ZN','initial_tracking','0');
+    end
+    function mockStop()
+        note('stop');
+        if strcmp(fault,'double'), error('capture:StopFailed','模拟停转未确认'); end
+    end
+    function sendStop()
+        sent=sent+1;
+    end
+    function [yes,detail]=readStatus()
+        assert(sent>0);
+        polls=polls+1; yes=polls>=8; detail='模拟制动';
     end
     function cam=fakeCamera(cfg)
         a=struct('roi',cfg.roi,'payload_bytes',16,'model','Mock','fps',5,'gain_db',0,'exposure_ms',1);
@@ -124,6 +161,7 @@ disp(folder);
     function [bytes,host]=readIMU()
         if strcmp(fault,'imu') && frames>=3, error('mock:IMU','模拟断流'); end
         host=toc(timer); total=floor(host*200);
+        if strcmp(fault,'double') && frames>=3, bytes=uint8([248 120 128]); return; end
         bytes=zeros(1,124*(total-counter),'uint8');
         for q=1:total-counter
             bytes((q-1)*124+(1:124))=packet(124,counter+q);

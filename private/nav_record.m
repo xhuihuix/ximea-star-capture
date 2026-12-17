@@ -1,12 +1,13 @@
 function record = nav_record(imu)
 % 每批串口字节均保留。样本时间按首批末样本接收时刻和设备计数器估算。
 chunks={}; tail=uint8([]); batches={}; bad=0; skipped=0;
-last=-Inf; first=NaN; lastCounter=[]; offset=0; lost=0;
+last=-Inf; first=NaN; lastCounter=[]; offset=0; lost=0; pending=0;
 record=struct('poll',@poll,'finish',@finish);
-    function latest = poll()
+    function [latest,unparsed] = poll()
         [bytes,host]=imu.read();
         if ~isempty(bytes)
             chunks{end+1}=bytes;
+            pending=pending+numel(bytes);
             [rows,tail,b,s]=nav_decode([tail bytes]);
             bad=bad+b; skipped=skipped+s;
             if ~isempty(rows)
@@ -19,10 +20,12 @@ record=struct('poll',@poll,'finish',@finish);
                 offset=positions(end);
                 lastCounter=rows(end,1);
                 last=host;
+                pending=numel(tail);
                 batches{end+1}=[first+positions/200 repmat(host,size(rows,1),1) rows];
             end
         end
         latest=last;
+        unparsed=pending;
     end
     function data = finish()
         samples=zeros(0,10);

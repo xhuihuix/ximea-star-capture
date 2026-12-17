@@ -59,6 +59,10 @@ refresh();
     end
     function append(msg)
         progress.Text=msg;
+        if startsWith(msg,'AM5 未确认停转')
+            progress.FontColor=[0.8 0 0];
+            drawnow
+        end
         if ~startsWith(msg,'采集 ')
             logBox.Value=[logBox.Value;{[char(datetime('now','Format','HH:mm:ss')) '  ' msg]}];
             scroll(logBox,'bottom');
@@ -75,6 +79,7 @@ refresh();
         if busy, return; end
         cfg=values(); cfg.mode=mode;
         busy=true; stop=false;
+        progress.FontColor=[0 0 0];
         set(buttons,'Enable','off'); allow.Enable='off'; halt.Enable='on';
         for k=1:numel(keys), fields.(keys{k}).Enable='off'; end
         withReset(@() acquire(cfg),@reset);
@@ -89,7 +94,9 @@ refresh();
                 title(sprintf('原始 DN 范围 %d ~ %d',min(result.image(:)),max(result.image(:))));
                 append('试拍完成');
             elseif strcmp(mode,'capture') && result.session.quality_warning
-                append('数据已保存，质量警告请查看 summary.txt');
+                imu=result.session.imu;
+                append(sprintf('数据已保存，质量警告请查看 summary.txt。NAV500 丢包 %d，校验错误 %d，连续覆盖图像 %d',...
+                    imu.lost,imu.bad_checksum,imu.covers_frames));
             end
         catch err
             append(err.message);

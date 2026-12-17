@@ -106,6 +106,8 @@ try
     end
 catch err
     failure=err;
+    session.acquisition_error=err.message;
+    session.acquisition_error_id=err.identifier;
 end
 % 此处先停转，再处理其他设备和持久化，避免异常日志或写盘延误停转。
 if c.rate_deg_s>0, session.mount.stop_request_s=toc(clockStart); end
@@ -113,8 +115,20 @@ try
     mount.stop();
     session.mount.stop_confirmed=true;
 catch err
+    session.mount.stop_error=err.message;
     warning('capture:StopFailed','%s',err.message);
-    failure=err;
+    if isempty(failure)
+        failure=err;
+    else
+        combined=MException('capture:StopFailed','%s 原采集异常：%s',err.message,failure.message);
+        failure=addCause(addCause(combined,err),failure);
+    end
+    % 在二次清理和写盘前提示现场人员。
+    try
+        logMessage(err.message);
+    catch logErr
+        warning('capture:LogFailed','%s',logErr.message);
+    end
 end
 clear mountGuard
 try
@@ -141,7 +155,10 @@ if ~isempty(failure)
 end
 logMessage(sprintf('设备已释放，保存 %d 帧',n));
 session=save_capture(tmp,session,rawFrames(1:n),meta(1:n,:),data);
-if ~isempty(failure), rethrow(failure); end
+if ~isempty(failure)
+    if isempty(failure.stack), throw(failure); end
+    rethrow(failure);
+end
 [ok,msg]=movefile(tmp,folder);
 assert(ok,'会话目录重命名失败 %s',msg);
 result.folder=folder; result.status=session.status; result.session=session;
@@ -159,8 +176,9 @@ end
 function service(nav,t,cancelled,deadline)
 checkCancel(cancelled);
 assert(toc(t)<deadline,'超过预计运动时间上限');
-last=nav.poll();
-assert(toc(t)-last<1,'NAV500 断流超过 1 秒');
+[last,pending]=nav.poll();
+gap=toc(t)-last;
+assert(gap<1,'capture:NavTimeout','NAV500 已 %.3f 秒无有效包，上次有效批次在 %.3f 秒，此后收到 %d 字节',gap,last,pending);
 end
 
 function checkCancel(cancelled)

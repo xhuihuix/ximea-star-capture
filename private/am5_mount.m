@@ -44,9 +44,15 @@ mount = struct('start',@startJog,'stop',@stopJog,'close',@closeMount,...
         % 协议 v2.1：经纬仪未同步时间地点时 GAT=e7，须同时确认 GU 的 n。
         yes = strcmp(tr,'0') || (strcmp(tr,'e7') && contains(s,'n') && contains(s,'Z'));
     end
-    function yes = stopped()
+    function [yes,detail] = stopped()
         s=query(':GU#');
-        yes = contains(s,'Z') && contains(s,'N') && trackingOff(s,query(':GAT#'));
+        yes = contains(s,'Z') && contains(s,'N');
+        detail=['GU=' s];
+        if yes
+            tr=query(':GAT#');
+            detail=[detail ' GAT=' tr];
+            yes=trackingOff(s,tr);
+        end
     end
     function startJog()
         assert(c.allow_motion && c.rate_deg_s>0 && stopped(),'AM5 运动条件不满足');
@@ -56,18 +62,12 @@ mount = struct('start',@startJog,'stop',@stopJog,'close',@closeMount,...
     end
     function stopJog()
         if ~moving, return; end
-        detail = '';
-        for attempt=1:3
-            try
-                send(':Q#');
-                pause(0.1);
-                flush(p,'input');
-                if stopped(), moving=false; return; end
-            catch e
-                detail = e.message;
-            end
-        end
-        error('capture:StopFailed','AM5 未确认停转！请立即人工检查并停机。%s',detail);
+        am5_confirm_stop(@() send(':Q#'),@readStopStatus);
+        moving=false;
+    end
+    function [yes,detail] = readStopStatus()
+        flush(p,'input');
+        [yes,detail]=stopped();
     end
     function closeMount()
         try
