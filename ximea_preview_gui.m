@@ -7,6 +7,7 @@ folder=cfg.output_root;
 if ~isfolder(folder), folder=pwd; end
 raw=[]; files={}; index=0; info=[]; stamp=[];
 snr=[]; stars=[]; busy=false; closing=false;
+drag=[]; settingView=false; fullRange=[];
 defaults=[5 2 50 6];
 accent=[.02 .39 .42]; navy=[.10 .19 .27];
 screen=get(groot,'ScreenSize');
@@ -14,7 +15,8 @@ wh=min([1300 850],screen(3:4)-[40 100]);
 fig=uifigure('Name','XIMEA  |  星图试拍与星点提取','Visible','off',...
     'Position',[max([10 45],floor((screen(3:4)-wh)/2)) wh],...
     'CloseRequestFcn',@closeWindow,'WindowKeyPressFcn',@keyPress,...
-    'WindowButtonMotionFcn',@pixelValue);
+    'WindowButtonMotionFcn',@pointerMove,'WindowButtonUpFcn',@pointerUp,...
+    'WindowScrollWheelFcn',@wheel);
 root=uigridlayout(fig,[2 2],'RowHeight',{'1x',28},'ColumnWidth',{260,'1x'},...
     'Padding',[12 12 12 6],'BackgroundColor',[.93 .95 .96]);
 panel=uipanel(root,'BorderType','none','BackgroundColor','white','Scrollable','on');
@@ -43,24 +45,28 @@ reset=button(side,16,2,'恢复默认',@restore,false);
 circles=check(17,'显示候选星点',true,@overlay);
 labels=check(18,'显示 SNR   ·   视野内前 50 个',true,@overlay);
 repeat=check(19,'换帧自动提取',false,[]);
-place(uilabel(side,'Text','滚轮缩放  ·  拖动平移','FontColor',accent),20,[1 2]);
+place(uilabel(side,'Text','点绿圈放大  ·  滚轮缩放  ·  拖动平移','FontColor',accent),20,[1 2]);
 place(uilabel(side,'Text','←  →    切换同目录图像','FontColor',accent),21,[1 2]);
 
-main=uigridlayout(root,[6 6],'RowHeight',{34,24,'1x',32,24,24},...
-    'ColumnWidth',{94,72,72,'1x',90,64},'BackgroundColor','white','RowSpacing',4);
+main=uigridlayout(root,[6 8],'RowHeight',{34,24,'1x',32,24,24},...
+    'ColumnWidth',{86,64,64,'1x',64,64,82,52},'BackgroundColor','white','RowSpacing',4);
 openBtn=button(main,1,1,'打开图片',@choose,false);
 prev=button(main,1,2,'上一帧',@() step(-1),false);
 next=button(main,1,3,'下一帧',@() step(1),false);
 count=place(uilabel(main,'Text','—','HorizontalAlignment','center'),1,4);
-fitBtn=button(main,1,5,'适应窗口',@fitView,false);
-one=button(main,1,6,'1:1',@oneToOne,false);
-source=place(uilabel(main,'Text','单帧试拍或打开本地 TIFF','FontColor',navy,'Tag','source'),2,[1 6]);
-ax=place(uiaxes(main,'Tag','viewer'),3,[1 6]);
+plusBtn=button(main,1,5,'放大',@() zoomAt(viewCentre(),2),false);
+minusBtn=button(main,1,6,'缩小',@() zoomAt(viewCentre(),.5),false);
+fitBtn=button(main,1,7,'适应窗口',@fitView,false);
+one=button(main,1,8,'1:1',@() setView(viewCentre(),1),false);
+source=place(uilabel(main,'Text','单帧试拍或打开本地 TIFF','FontColor',navy,'Tag','source'),2,[1 8]);
+ax=place(uiaxes(main,'Tag','viewer'),3,[1 8]);
 img=image(ax,'CData',zeros(2,'uint8'),'CDataMapping','scaled','Tag','raw','Visible','off');
 set(ax,'YDir','reverse','DataAspectRatio',[1 1 1],'Color',navy,...
     'XTick',[],'YTick',[],'XLim',[0 1],'YLim',[0 1],'CLim',[0 1]);
 ax.Toolbar.Visible='off';
-ax.Interactions=[zoomInteraction panInteraction];
+disableDefaultInteractivity(ax);
+img.ButtonDownFcn=@pointerDown;
+img.Interpolation='nearest';
 colormap(ax,gray(256));
 marks=line(ax,NaN,NaN,'LineStyle','none','Marker','o','Color',[.1 1 .42],...
     'MarkerSize',12,'LineWidth',1.2,'HitTest','off','PickableParts','none','Tag','marks');
@@ -68,11 +74,11 @@ texts=gobjects(0);
 addlistener(ax,'XLim','PostSet',@overlay);
 addlistener(ax,'YLim','PostSet',@overlay);
 summary=place(uilabel(main,'Text','尚未提取','FontWeight','bold','FontSize',15,...
-    'FontColor',accent,'Tag','summary'),4,[1 6]);
-details=place(uilabel(main,'Text','—'),5,[1 6]);
-pixel=place(uilabel(main,'Text',' ','FontColor',navy),6,[1 6]);
+    'FontColor',accent,'Tag','summary'),4,[1 8]);
+details=place(uilabel(main,'Text','—'),5,[1 8]);
+pixel=place(uilabel(main,'Text',' ','FontColor',navy),6,[1 8]);
 status=place(uilabel(root,'Text','就绪  ·  仅单帧试拍时连接 XIMEA','Tag','status'),2,[1 2]);
-controls=[shoot saveBtn extract reset openBtn prev next fitBtn one];
+controls=[shoot saveBtn extract reset openBtn prev next fitBtn one plusBtn minusBtn];
 edits=[expField gain black white params];
 checks=[auto circles labels repeat];
 enableControls();
@@ -97,7 +103,7 @@ if strlength(string(path))>0, perform(@() loadFile(path)); end
         set(controls,'Enable',~busy); set(edits,'Enable',~busy); set(checks,'Enable',~busy);
         if busy, return; end
         set([black white],'Enable',~auto.Value);
-        set([fitBtn one extract],'Enable',~isempty(raw));
+        set([fitBtn one plusBtn minusBtn extract],'Enable',~isempty(raw));
         saveBtn.Enable=~isempty(info);
         prev.Enable=index>1; next.Enable=index<numel(files);
     end
@@ -129,6 +135,7 @@ if strlength(string(path))>0, perform(@() loadFile(path)); end
         c.fps=min(cfg.fps,950/c.exposure_ms);
         progress('正在连接 XIMEA 并试拍…');
         if closing, return; end
+        started=tic;
         result=run_capture(c,@progress,@() closing);
         if closing, return; end
         info=result.camera_info; stamp=datetime('now'); files={}; index=0;
@@ -137,7 +144,7 @@ if strlength(string(path))>0, perform(@() loadFile(path)); end
             info.model,info.exposure_ms,info.gain_db,info.fps);
         count.Text='相机试拍';
         showFrame(result.image);
-        status.Text='试拍完成  ·  相机已释放，可保存原图';
+        status.Text=sprintf('试拍完成  ·  用时 %.2f s  ·  相机已释放，可保存原图',toc(started));
     end
     function savePhoto()
         dest=fullfile(cfg.output_root,'preview',char(string(stamp,'yyyyMMdd')));
@@ -178,20 +185,27 @@ if strlength(string(path))>0, perform(@() loadFile(path)); end
     end
     function showFrame(frame)
         same=isequal(size(raw),size(frame));
-        raw=frame; snr=[]; clearResults();
+        raw=frame; snr=[]; drag=[]; fullRange=[]; clearResults();
         [ny,nx]=size(raw);
         set(img,'XData',[1 nx],'YData',[1 ny],'CData',raw,'Visible','on');
         details.Text=sprintf('%d × %d     ·     %s     ·     原始 DN  %d – %d',nx,ny,class(raw),min(raw(:)),max(raw(:)));
         pixel.Text=' ';
-        stretch();
-        if ~same, fitView(); end
+        if same, stretch(); else, fitView(); end
     end
     function stretch(~,~)
         set([black white],'Enable',~auto.Value && ~busy);
         if isempty(raw), return; end
         if auto.Value
-            limits=double(prctile(raw(:),[30 99]));
-            if limits(2)<=limits(1), limits=double([min(raw(:)) max(raw(:))]); end
+            if isempty(fullRange), fullRange=displayRange(raw); end
+            limits=fullRange;
+            % 局部图可能完全落在全图黑点以下。仅调整显示，不改变检测数据。
+            if viewScale()<=1
+                xx=max(1,ceil(ax.XLim(1))):min(size(raw,2),floor(ax.XLim(2)));
+                yy=max(1,ceil(ax.YLim(1))):min(size(raw,1),floor(ax.YLim(2)));
+                if ~isempty(xx) && ~isempty(yy) && numel(xx)*numel(yy)<numel(raw)
+                    limits=displayRange(raw(yy,xx));
+                end
+            end
             black.Value=limits(1); white.Value=max(limits(1)+1,limits(2));
         end
         if ~isfinite(black.Value) || ~isfinite(white.Value) || black.Value>=white.Value
@@ -202,14 +216,80 @@ if strlength(string(path))>0, perform(@() loadFile(path)); end
     end
     function fitView()
         ax.XLim=[.5 size(raw,2)+.5]; ax.YLim=[.5 size(raw,1)+.5];
+        stretch();
     end
-    function oneToOne()
-        box=ax.InnerPosition;
-        ax.XLim=mean(ax.XLim)+[-.5 .5]*box(3);
-        ax.YLim=mean(ax.YLim)+[-.5 .5]*box(4);
+    function c=viewCentre()
+        c=[mean(ax.XLim) mean(ax.YLim)];
     end
-    function pixelValue(~,~)
+    function scale=viewScale()
+        % 每个屏幕逻辑像素对应的原图像素数，包含等比例显示的留白。
+        scale=max([diff(ax.XLim) diff(ax.YLim)]./max(1,ax.InnerPosition(3:4)));
+    end
+    function setView(c,scale)
+        dims=[size(raw,2) size(raw,1)];
+        span=max(1,ax.InnerPosition(3:4))*scale;
+        c=min(max(c,.5+span/2),dims+.5-span/2);
+        c(span>=dims)=(dims(span>=dims)+1)/2;
+        settingView=true;
+        ax.XLim=c(1)+[-.5 .5]*span(1);
+        ax.YLim=c(2)+[-.5 .5]*span(2);
+        settingView=false;
+        overlay();
+        if isempty(drag) && auto.Value, stretch(); end
+    end
+    function zoomAt(anchor,factor)
+        old=viewScale();
+        scale=max(1/64,old/factor);
+        fit=max([size(raw,2) size(raw,1)]./max(1,ax.InnerPosition(3:4)));
+        if factor<1 && scale>=fit
+            fitView();
+        else
+            setView(anchor+(viewCentre()-anchor)*(scale/old),scale);
+        end
+    end
+    function wheel(~,evt)
+        if busy || isempty(raw) || ~isempty(drag), return; end
+        pt=ax.CurrentPoint(1,1:2);
+        if all(pt>=.5) && all(pt<=[size(raw,2) size(raw,1)]+.5) && ...
+                pt(1)>=ax.XLim(1) && pt(1)<=ax.XLim(2) && pt(2)>=ax.YLim(1) && pt(2)<=ax.YLim(2)
+            zoomAt(pt,1.4^(-evt.VerticalScrollCount));
+        end
+    end
+    function pointerDown(~,evt)
         if busy || isempty(raw), return; end
+        pt=evt.IntersectionPoint(1:2);
+        if strcmp(fig.SelectionType,'open')
+            setView(pt,max(1/64,viewScale()/2));
+        elseif strcmp(fig.SelectionType,'normal')
+            drag=struct('origin',fig.CurrentPoint,'centre',viewCentre(),...
+                'scale',viewScale(),'point',pt,'moved',false);
+        end
+    end
+    function pointerUp(~,~)
+        gesture=drag; drag=[];
+        if isempty(gesture) || busy, return; end
+        if gesture.moved
+            if auto.Value, stretch(); end
+            return
+        end
+        if isempty(stars) || ~circles.Value, return; end
+        [distance,j]=min(hypot(stars.pos_x_px-gesture.point(1),stars.pos_y_px-gesture.point(2)));
+        if ~isempty(j) && distance<=max(14,marks.MarkerSize*.8)*gesture.scale
+            centre=[stars.pos_x_px(j) stars.pos_y_px(j)];
+            setView(centre,min(gesture.scale,1/12));
+            status.Text=sprintf('候选 #%d    X %.2f    Y %.2f    SNR %.2f    面积 %d px    ·    适应窗口返回全图',...
+                j,centre,stars.peak_snr(j),stars.area_px(j));
+        end
+    end
+    function pointerMove(~,~)
+        if busy || isempty(raw), return; end
+        if ~isempty(drag)
+            delta=fig.CurrentPoint-drag.origin;
+            if drag.moved || norm(delta)>=3
+                drag.moved=true;
+                setView(drag.centre+[-1 1].*delta*drag.scale,drag.scale);
+            end
+        end
         pt=round(ax.CurrentPoint(1,1:2));
         if all(pt>=1) && pt(1)<=size(raw,2) && pt(2)<=size(raw,1)
             pixel.Text=sprintf('X  %d      Y  %d      DN  %d',pt(1),pt(2),raw(pt(2),pt(1)));
@@ -255,21 +335,23 @@ if strlength(string(path))>0, perform(@() loadFile(path)); end
         status.Text=sprintf('提取完成  ·  %.3f s    候选点可能包含热像素、灯光或反射',elapsed);
     end
     function overlay(~,~)
-        if closing || isempty(stars), return; end
+        if closing || settingView || isempty(stars), return; end
         marks.Visible=circles.Value;
         x=stars.pos_x_px; y=stars.pos_y_px;
         xl=ax.XLim; yl=ax.YLim;
         ids=find(x>=xl(1) & x<=xl(2) & y>=yl(1) & y<=yl(2),50);
         if ~labels.Value, ids=[]; end
         if ~isempty(texts), set(texts,'Visible','off'); end
-        scale=max([diff(xl) diff(yl)]./max(1,ax.InnerPosition(3:4)));
+        scale=viewScale();
+        marks.MarkerSize=max(12,min(120,4/scale));
+        offset=(marks.MarkerSize*.7+3)*scale;
         for j=1:numel(ids)
             if j>numel(texts)
                 texts(j)=text(ax,0,0,'','Color',[.4 1 .6],'BackgroundColor',[.05 .13 .12],...
                     'Margin',1,'Clipping','on','HitTest','off','PickableParts','none','Tag','snrLabel');
             end
             i=ids(j);
-            set(texts(j),'Position',[x(i)+10*scale y(i)-10*scale 0],...
+            set(texts(j),'Position',[x(i)+offset y(i)-offset 0],...
                 'String',sprintf('SNR %.1f',stars.peak_snr(i)),'Visible','on');
         end
     end
@@ -277,6 +359,13 @@ end
 
 function h=place(h,row,col)
 h.Layout.Row=row; h.Layout.Column=col;
+end
+
+function limits=displayRange(a)
+% 直接按 DN 直方图取百分位，避免全图排序。
+counts=cumsum(imhist(a,double(intmax(class(a)))+1));
+limits=[find(counts>=.30*numel(a),1) find(counts>=.99*numel(a),1)]-1;
+if limits(2)<=limits(1), limits=double([min(a(:)) max(a(:))]); end
 end
 
 function runGuarded(action,reset,onError)
