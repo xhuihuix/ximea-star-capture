@@ -3,6 +3,7 @@ function fig=ximea_preview_gui(path,visible)
 if nargin<1, path=''; end
 if nargin<2, visible='on'; end
 cfg=run_capture('defaults');
+camera=[];
 folder=cfg.output_root;
 if ~isfolder(folder), folder=pwd; end
 raw=[]; files={}; index=0; info=[]; stamp=[];
@@ -14,39 +15,44 @@ screen=get(groot,'ScreenSize');
 wh=min([1300 850],screen(3:4)-[40 100]);
 fig=uifigure('Name','XIMEA  |  星图试拍与星点提取','Visible','off',...
     'Position',[max([10 45],floor((screen(3:4)-wh)/2)) wh],...
-    'CloseRequestFcn',@closeWindow,'WindowKeyPressFcn',@keyPress,...
+    'CloseRequestFcn',@closeWindow,'DeleteFcn',@releaseCamera,'WindowKeyPressFcn',@keyPress,...
     'WindowButtonMotionFcn',@pointerMove,'WindowButtonUpFcn',@pointerUp,...
     'WindowScrollWheelFcn',@wheel);
 root=uigridlayout(fig,[2 2],'RowHeight',{'1x',28},'ColumnWidth',{260,'1x'},...
     'Padding',[12 12 12 6],'BackgroundColor',[.93 .95 .96]);
 panel=uipanel(root,'BorderType','none','BackgroundColor','white','Scrollable','on');
-side=uigridlayout(panel,[21 2],'ColumnWidth',{'1x','1x'},...
-    'RowHeight',num2cell([30 30 30 36 8 30 25 30 30 8 30 30 30 30 30 36 26 26 26 22 22]),...
-    'RowSpacing',5,'Padding',[14 10 14 8],'BackgroundColor','white','Scrollable','on');
+side=uigridlayout(panel,[23 2],'ColumnWidth',{'1x','1x'},...
+    'RowHeight',num2cell([30 24 30 30 30 36 6 30 25 30 30 6 30 30 30 30 30 36 26 26 26 22 22]),...
+    'RowSpacing',4,'Padding',[14 10 14 8],'BackgroundColor','white','Scrollable','on');
 heading(1,'01    相机试拍');
-expField=number(2,'曝光 (ms)',cfg.exposure_ms,'exposure');
-gain=number(3,'增益 (dB)',cfg.gain_db,'gain');
-shoot=button(side,4,1,'单帧试拍',@takePhoto,true);
-saveBtn=button(side,4,2,'保存原图',@savePhoto,false);
-heading(6,'02    图像显示');
-auto=check(7,'自动灰度拉伸   ·   30% – 99%',true,@stretch);
-black=number(8,'黑点 DN',0,'black');
-white=number(9,'白点 DN',65535,'white');
+keep=place(uicheckbox(side,'Text','保持连接','Value',false,...
+    'ValueChangedFcn',@(~,~)perform(@changeKeep)),2,1);
+connection=place(uilabel(side,'Text','未连接','Tag','connection','HorizontalAlignment','right'),2,2);
+connectBtn=button(side,3,1,'连接相机',@connectCamera,false);
+disconnectBtn=button(side,3,2,'断开相机',@disconnectCamera,false);
+expField=number(4,'曝光 (ms)',cfg.exposure_ms,'exposure');
+gain=number(5,'增益 (dB)',cfg.gain_db,'gain');
+shoot=button(side,6,1,'单帧试拍',@takePhoto,true);
+saveBtn=button(side,6,2,'保存原图',@savePhoto,false);
+heading(8,'02    图像显示');
+auto=check(9,'自动灰度拉伸   ·   30% – 99%',true,@stretch);
+black=number(10,'黑点 DN',0,'black');
+white=number(11,'白点 DN',65535,'white');
 black.ValueChangedFcn=@stretch; white.ValueChangedFcn=@stretch;
-heading(11,'03    星点提取');
-threshold=number(12,'SNR 阈值',defaults(1),'threshold');
-area=number(13,'最小面积 (px)',defaults(2),'area');
-window=number(14,'背景窗口 (px)',defaults(3),'window');
-edge=number(15,'边缘排除 (px)',defaults(4),'edge');
+heading(13,'03    星点提取');
+threshold=number(14,'SNR 阈值',defaults(1),'threshold');
+area=number(15,'最小面积 (px)',defaults(2),'area');
+window=number(16,'背景窗口 (px)',defaults(3),'window');
+edge=number(17,'边缘排除 (px)',defaults(4),'edge');
 params=[threshold area window edge];
 for h=params, h.ValueChangedFcn=@invalidate; end
-extract=button(side,16,1,'提取星点',@detect,true);
-reset=button(side,16,2,'恢复默认',@restore,false);
-circles=check(17,'显示候选星点',true,@overlay);
-labels=check(18,'显示 SNR   ·   视野内前 50 个',true,@overlay);
-repeat=check(19,'换帧自动提取',false,[]);
-place(uilabel(side,'Text','点绿圈放大  ·  滚轮缩放  ·  拖动平移','FontColor',accent),20,[1 2]);
-place(uilabel(side,'Text','←  →    切换同目录图像','FontColor',accent),21,[1 2]);
+extract=button(side,18,1,'提取星点',@detect,true);
+reset=button(side,18,2,'恢复默认',@restore,false);
+circles=check(19,'显示候选星点',true,@overlay);
+labels=check(20,'显示 SNR   ·   视野内前 50 个',true,@overlay);
+repeat=check(21,'换帧自动提取',false,[]);
+place(uilabel(side,'Text','点绿圈放大  ·  滚轮缩放  ·  拖动平移','FontColor',accent),22,[1 2]);
+place(uilabel(side,'Text','←  →    切换同目录图像','FontColor',accent),23,[1 2]);
 
 main=uigridlayout(root,[6 8],'RowHeight',{34,24,'1x',32,24,24},...
     'ColumnWidth',{86,64,64,'1x',64,64,82,52},'BackgroundColor','white','RowSpacing',4);
@@ -77,10 +83,10 @@ summary=place(uilabel(main,'Text','尚未提取','FontWeight','bold','FontSize',
     'FontColor',accent,'Tag','summary'),4,[1 8]);
 details=place(uilabel(main,'Text','—'),5,[1 8]);
 pixel=place(uilabel(main,'Text',' ','FontColor',navy),6,[1 8]);
-status=place(uilabel(root,'Text','就绪  ·  仅单帧试拍时连接 XIMEA','Tag','status'),2,[1 2]);
-controls=[shoot saveBtn extract reset openBtn prev next fitBtn one plusBtn minusBtn];
+status=place(uilabel(root,'Text','就绪  ·  连续调参时可点击「连接相机」保持连接','Tag','status'),2,[1 2]);
+controls=[connectBtn disconnectBtn shoot saveBtn extract reset openBtn prev next fitBtn one plusBtn minusBtn];
 edits=[expField gain black white params];
-checks=[auto circles labels repeat];
+checks=[keep auto circles labels repeat];
 enableControls();
 fig.Visible=visible;
 if strlength(string(path))>0, perform(@() loadFile(path)); end
@@ -102,6 +108,12 @@ if strlength(string(path))>0, perform(@() loadFile(path)); end
     function enableControls()
         set(controls,'Enable',~busy); set(edits,'Enable',~busy); set(checks,'Enable',~busy);
         if busy, return; end
+        connectBtn.Enable=isempty(camera); disconnectBtn.Enable=~isempty(camera);
+        if isempty(camera)
+            connection.Text='未连接'; connection.FontColor=navy;
+        else
+            connection.Text='● 已连接'; connection.FontColor=accent;
+        end
         set([black white],'Enable',~auto.Value);
         set([fitBtn one plusBtn minusBtn extract],'Enable',~isempty(raw));
         saveBtn.Enable=~isempty(info);
@@ -127,24 +139,83 @@ if strlength(string(path))>0, perform(@() loadFile(path)); end
     function progress(msg)
         status.Text=msg; drawnow
     end
-    function takePhoto()
+    function c=photoConfig()
         c=cfg; c.mode='preview'; c.allow_motion=false;
         c.exposure_ms=expField.Value; c.gain_db=gain.Value;
         validateattributes(c.exposure_ms,{'double'},{'positive','finite'});
         validateattributes(c.gain_db,{'double'},{'finite'});
         c.fps=min(cfg.fps,950/c.exposure_ms);
-        progress('正在连接 XIMEA 并试拍…');
-        if closing, return; end
+    end
+    function changeKeep()
+        if ~keep.Value
+            disconnectCamera();
+        else
+            status.Text='下次试拍自动连接并保持，切换到正式采集前请断开相机';
+        end
+    end
+    function connectCamera()
+        if ~isempty(camera), return; end
+        c=photoConfig();
         started=tic;
-        result=run_capture(c,@progress,@() closing);
+        progress('正在连接 XIMEA 并预热…');
+        if closing, return; end
+        camera=ximea_camera(c,true);
+        try
+            camera.start();
+            for n=1:c.discard
+                if closing, return; end
+                camera.snap(c.exposure_ms,c.gain_db);
+            end
+        catch err
+            releaseCamera(); rethrow(err)
+        end
+        keep.Value=true;
+        status.Text=sprintf('%s 已连接  ·  连接与预热 %.2f s  ·  修改参数后直接试拍',camera.info.model,toc(started));
+    end
+    function releaseCamera(~,~)
+        if isempty(camera), return; end
+        device=camera;
+        camera=[];
+        device.close();
+    end
+    function disconnectCamera()
+        progress('正在释放 XIMEA…');
+        releaseCamera();
+        keep.Value=false;
+        status.Text='相机已断开  ·  可切换到正式采集';
+    end
+    function takePhoto()
+        c=photoConfig();
+        started=tic;
+        if keep.Value
+            if isempty(camera), connectCamera(); end
+            if closing, return; end
+            progress('正在触发单帧…');
+            if closing, return; end
+            try
+                result=camera.snap(c.exposure_ms,c.gain_db);
+            catch err
+                releaseCamera(); rethrow(err)
+            end
+            mode=sprintf('软件触发  ·  帧号 %d',result.camera_info.frame_id);
+            state='保持连接';
+        else
+            progress('正在连接 XIMEA 并试拍…');
+            if closing, return; end
+            result=run_capture(c,@progress,@() closing);
+            mode=sprintf('%.3f fps',result.camera_info.fps);
+            state='已释放相机';
+        end
+        elapsed=toc(started);
         if closing, return; end
         info=result.camera_info; stamp=datetime('now'); files={}; index=0;
         source.Tooltip='';
-        source.Text=sprintf('%s    ·    曝光 %.3f ms    ·    增益 %.2f dB    ·    %.3f fps',...
-            info.model,info.exposure_ms,info.gain_db,info.fps);
+        source.Text=sprintf('%s    ·    曝光 %.3f ms    ·    增益 %.2f dB    ·    %s',...
+            info.model,info.exposure_ms,info.gain_db,mode);
         count.Text='相机试拍';
         showFrame(result.image);
-        status.Text=sprintf('试拍完成  ·  用时 %.2f s  ·  相机已释放，可保存原图',toc(started));
+        drawnow
+        status.Text=sprintf('试拍完成  ·  取图 %.3f s  ·  含显示 %.3f s  ·  %s',elapsed,toc(started),state);
     end
     function savePhoto()
         dest=fullfile(cfg.output_root,'preview',char(string(stamp,'yyyyMMdd')));

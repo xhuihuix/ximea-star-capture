@@ -39,6 +39,12 @@ fig=ximea_preview_gui(f1,'off');
 guard=onCleanup(@() delete(fig));
 obj=@(id) findall(fig,'Tag',id);
 ui=@(label) findall(fig,'Text',label);
+keep=ui('保持连接');
+assert(~keep.Value && strcmp(ui('连接相机').Enable,'on') && strcmp(ui('断开相机').Enable,'off'));
+change(keep,true); % 仅切换偏好，不能连接硬件
+assert(strcmp(obj('connection').Text,'未连接') && strcmp(ui('连接相机').Enable,'on'));
+change(keep,false);
+assert(strcmp(obj('connection').Text,'未连接') && ~keep.Value);
 ax=obj('viewer'); img=obj('raw'); marks=obj('marks');
 assert(isequal(img.CData,raw) && strcmp(ui('保存原图').Enable,'off'));
 press(ui('提取星点'));
