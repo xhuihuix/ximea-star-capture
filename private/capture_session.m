@@ -29,6 +29,7 @@ if strcmp(c.mode,'preview')
         [raw,~,~,pad]=cam.get();
     end
     result.image=mono16(raw,c.roi,pad);
+    result.camera_info=info;
     result.status='preview';
     return
 end
