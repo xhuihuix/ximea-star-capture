@@ -1,3 +1,7 @@
 /data/
 *.asv
 *.m~
+
+/calibration/cam_para1.mat
+/reports/20261218/rotation/*
+!/reports/20261218/rotation/README.md

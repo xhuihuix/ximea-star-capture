@@ -4,6 +4,10 @@
 
 这是独立的 Windows MATLAB 工程。只需将 MATLAB 当前目录切换到本目录，无需运行其他项目的 startup，也无需把 private 加入路径。
 
+## 实验记录
+
+[实验档案索引](experiments/README.md) 收录按日期归档的实验结果。使用 [2026-12-18 NAV500 与 XIMEA 安装标定](experiments/20261218/nav500-ximea/README.md) 可查阅安装矩阵、帧间旋转方向、验证误差和 MATLAB 读取示例。
+
 ## 第一次使用
 
 ```matlab
